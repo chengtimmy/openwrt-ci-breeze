@@ -1,0 +1,107 @@
+name: ZN-M2-NSS-SQM
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  REPO_URL: https://github.com/LiBwrt/openwrt-6.x.git
+  REPO_BRANCH: 25.12-nss
+  CONFIG_FILE: configs/zn-m2-nss-sqm.config
+  DIY_SCRIPT: diy-zn-m2.sh
+  TZ: Asia/Shanghai
+
+jobs:
+  Build:
+    runs-on: ubuntu-24.04
+
+    steps:
+    - name: Initialization Environment
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
+        sudo -E apt-get -yqq install dos2unix libfuse-dev
+        sudo -E apt-get -yqq autoremove --purge
+        sudo -E apt-get -yqq clean
+        sudo timedatectl set-timezone "$TZ"
+
+    - name: Combine Disks
+      uses: easimon/maximize-build-space@master
+      with:
+        swap-size-mb: 2048
+        temp-reserve-mb: 100
+        root-reserve-mb: 1024
+
+    - name: Checkout
+      uses: actions/checkout@main
+
+    - name: Clone Source Code
+      run: |
+        chmod +x build-zn-m2.sh diy-zn-m2.sh
+        export OPENWRT_DIR="$GITHUB_WORKSPACE/openwrt"
+        bash build-zn-m2.sh clone
+        echo "OPENWRT_PATH=$OPENWRT_DIR" >> "$GITHUB_ENV"
+        echo "SOURCE_REPO=$(basename "$REPO_URL")" >> "$GITHUB_ENV"
+        echo "DEVICE_TARGET=qualcommax" >> "$GITHUB_ENV"
+        echo "DEVICE_SUBTARGET=ipq60xx" >> "$GITHUB_ENV"
+        echo "VERSION_INFO=$(cat "$OPENWRT_DIR/.source_info")" >> "$GITHUB_ENV"
+
+    - name: Cache Toolchain
+      uses: HiGarfield/cachewrtbuild@main
+      with:
+        ccache: true
+        mixkey: openwrt-6.x-25.12-nss-qualcommax-ipq60xx
+        prefix: ${{ env.OPENWRT_PATH }}
+
+    - name: Prepare Feeds, DIY, Config & Download
+      run: |
+        export OPENWRT_DIR="$GITHUB_WORKSPACE/openwrt"
+        bash build-zn-m2.sh prepare
+
+    - name: Compile Firmware
+      id: compile
+      run: |
+        export OPENWRT_DIR="$GITHUB_WORKSPACE/openwrt"
+        bash build-zn-m2.sh compile
+        echo "status=success" >> "$GITHUB_OUTPUT"
+        echo "DATE=$(date +"%Y-%m-%d %H:%M:%S")" >> "$GITHUB_ENV"
+        echo "FILE_DATE=$(date +"%Y.%m.%d")" >> "$GITHUB_ENV"
+
+    - name: Package Firmware & APK Repo
+      if: steps.compile.outputs.status == 'success'
+      run: |
+        export OPENWRT_DIR="$GITHUB_WORKSPACE/openwrt"
+        export OUT_DIR="$GITHUB_WORKSPACE/output"
+        bash build-zn-m2.sh package
+        VERSION_KERNEL=$(grep -oP '^kernel - \K.*?(?=~|-\d+-)' "$OUT_DIR"/*.manifest | head -n 1 || true)
+        echo "VERSION_KERNEL=$VERSION_KERNEL" >> "$GITHUB_ENV"
+
+    - name: Check Space Usage
+      if: (!cancelled())
+      run: df -hT
+
+    - name: Upload Firmware To Release
+      if: steps.compile.outputs.status == 'success'
+      uses: ncipollo/release-action@v1
+      with:
+        name: R${{ env.DATE }} ZN-M2 NSS-SQM (#${{ github.run_number }})
+        tag: ZN-M2-NSS-SQM-${{ env.FILE_DATE }}-${{ github.run_number }}
+        allowUpdates: true
+        removeArtifacts: true
+        token: ${{ secrets.GITHUB_TOKEN }}
+        artifacts: output/*
+        body: |
+          **OpenWrt Firmware for ZN-M2 (IPQ60xx, No-WiFi, NSS HW SQM)**
+          ### 固件信息
+          - 设备：兆能 ZN-M2 (`qualcommax/ipq60xx`)，无 WiFi，带 QCA NSS 硬件加速 (ECM + FullCone NAT)
+          - 内核：Linux 6.12 (`${{ env.VERSION_KERNEL }}`)，包管理器：`apk`
+          - 源码：${{ env.REPO_URL }} (`${{ env.REPO_BRANCH }}`)
+          - 默认地址：`10.1.0.1` / 密码：`password`
+          - 主要组件：`sqm-scripts-nss` (`nss-zk.qos`)、`luci-app-sqm`、`tc-full`、`easytier-noweb` (core+cli+LuCI)、`mosdns`、`luci-app-wol`、`CONFIG_ALL_KMODS=y`
+          ### 配套软件源
+          - 下载 `apk-repo-*.tar.gz`，解压到 U 盘或本地 HTTP 服务器，并在 `/etc/apk/repositories.d/customfeeds.list` 中写入对应目录的 `packages.adb` 路径即可安装与当前内核完全匹配的 kmod 与软件包。
+          ### 源码版本
+          - ${{ env.VERSION_INFO }}

@@ -38,3 +38,39 @@
 <a href="#readme">
 <img src="https://img.shields.io/badge/-返回顶部-FFFFFF.svg" title="返回顶部" align="right"/>
 </a>
+
+---
+
+## 兆能 ZN-M2 (IPQ60xx / 无 WiFi / NSS 硬件 SQM) 编译与使用
+
+### 1. 共用编译脚本（虚拟机 / GitHub Actions）
+- 配置文件：`configs/zn-m2-nss-sqm.config`（仅 ZN-M2、无 WiFi、NSS HW SQM、`easytier-noweb`、`mosdns`、`luci-app-wol`、`CONFIG_ALL_KMODS=y`）
+- DIY 脚本：`diy-zn-m2.sh`（默认 LAN IP `10.1.0.1`，引入 `sbwml/luci-app-mosdns` v5 与 `EasyTier/luci-app-easytier` 不含 web）
+- 云端触发：Actions 手动运行 `ZN-M2-NSS-SQM`
+- 本地虚拟机编译：
+  ```bash
+  export PROXY="http://<宿主机IP>:7996"
+  export GOPROXY="https://goproxy.cn,direct"
+  ./build-zn-m2.sh all
+  ```
+
+### 2. 使用同一次编译的 `apk` 软件源
+将产出的 `apk-repo-zn-m2-<日期>.tar.gz` 解压到 U 盘或任意本地 HTTP 服务器后，在 `/etc/apk/repositories.d/customfeeds.list` 中写入对应目录的 `packages.adb` 路径（保留完整目录结构，不要把所有 `.apk` 混在一起），例如：
+```text
+file:///mnt/sda1/apk-repo/targets/qualcommax/ipq60xx/packages/packages.adb
+file:///mnt/sda1/apk-repo/packages/aarch64_cortex-a53/base/packages.adb
+file:///mnt/sda1/apk-repo/packages/aarch64_cortex-a53/luci/packages.adb
+file:///mnt/sda1/apk-repo/packages/aarch64_cortex-a53/packages/packages.adb
+file:///mnt/sda1/apk-repo/packages/aarch64_cortex-a53/nss_packages/packages.adb
+file:///mnt/sda1/apk-repo/packages/aarch64_cortex-a53/sqm_scripts_nss/packages.adb
+```
+同时注释掉 `/etc/apk/repositories.d/distfeeds.list` 中不匹配的上游源，再执行 `apk update`。
+
+### 3. LuCI 配置 NSS 硬件 SQM
+- 进入 **网络 → SQM QoS**
+- 接口：`pppoe-wan`（若无法挂载，改选物理 WAN 设备并设置开销为 `26`）
+- 队列规则：`fq_codel`
+- 队列脚本：**`nss-zk.qos`**（不要选 cake）
+- 上传速度：实测上行带宽的 `85%~90%`；下载速度先填 `0`，上行稳定后再按需尝试实测下行带宽的 `90%`
+- 验证：`tc -s qdisc show dev pppoe-wan` 应能看到 `nsstbl` 与 `nssfq_codel` 计数增长
+
