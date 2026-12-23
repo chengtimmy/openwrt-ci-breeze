@@ -24,6 +24,10 @@ log() {
   echo "[$(date '+%F %T')] $*"
 }
 
+# 被 Ctrl-C / tmux kill-session 中断时直接退出，
+# 避免 compile 阶段把中断误判成“并行失败”而自动回退 make -j1 V=s 单线程重跑
+trap 'log "Interrupted by signal; aborting without single-threaded retry"; exit 130' INT TERM HUP
+
 stage_clone() {
   if [ ! -d "$OPENWRT_DIR/.git" ]; then
     log "Cloning $REPO_URL ($REPO_BRANCH) into $OPENWRT_DIR"
@@ -136,6 +140,18 @@ stage_package() {
   cp -f "$target_bin"/*.manifest "$OUT_DIR/"
   cp -f "$OPENWRT_DIR/.config" "$OUT_DIR/build.config"
 
+  log "Copying every file referenced by sha256sums (buildinfo / profiles)"
+  local _sum _name _f
+  while read -r _sum _name; do
+    _f="${_name#\*}"
+    [ -n "$_f" ] || continue
+    if [ -f "$target_bin/$_f" ]; then
+      cp -f "$target_bin/$_f" "$OUT_DIR/"
+    else
+      log "WARNING: $_f listed in sha256sums but not found in $target_bin"
+    fi
+  done < "$target_bin/sha256sums"
+
   log "Packaging matching apk repository (preserving packages.adb structure)"
   tar -C "$OPENWRT_DIR/bin" -czf "$OUT_DIR/apk-repo-zn-m2-${file_date}.tar.gz" \
     targets/qualcommax/ipq60xx/packages \
@@ -187,7 +203,7 @@ stage_package() {
   fi
 
   local rootfs_bin
-  rootfs_bin="$(find "$OPENWRT_DIR/build_dir" -maxdepth 3 -type d -path '*/root-qualcommax/usr/bin' | head -n 1)"
+  rootfs_bin="$(find "$OPENWRT_DIR/build_dir" -maxdepth 4 -type d -path '*/root-*/usr/bin' | head -n 1)"
   if [ -n "$rootfs_bin" ]; then
     if [ ! -f "$rootfs_bin/easytier-core" ] || [ ! -f "$rootfs_bin/easytier-cli" ]; then
       log "ERROR: easytier-core or easytier-cli missing from $rootfs_bin"
@@ -200,6 +216,19 @@ stage_package() {
     log "Verified easytier-core and easytier-cli present, no easytier-web."
   else
     log "WARNING: root-qualcommax/usr/bin directory not found for binary check"
+  fi
+
+  log "Verifying sha256sums in $OUT_DIR"
+  if ! ( cd "$OUT_DIR" && sha256sum -c sha256sums >/dev/null 2>&1 ); then
+    log "ERROR: sha256sums verification failed in $OUT_DIR"
+    ( cd "$OUT_DIR" && sha256sum -c sha256sums ) || true
+    exit 1
+  fi
+  log "sha256sums verified."
+
+  if [ -d "$OPENWRT_DIR/logs" ]; then
+    log "Failed optional (=m) packages:"
+    find "$OPENWRT_DIR/logs" -name 'error.txt' -exec cat {} + 2>/dev/null | sed 's/^/  /' || true
   fi
 
   log "Packaging complete. Artifacts in $OUT_DIR:"
